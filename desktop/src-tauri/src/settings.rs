@@ -111,14 +111,7 @@ pub struct Settings {
     /// when the person has said so.
     #[serde(default)]
     pub assistants_team: bool,
-    /// Automation configuration, captcha service keys and AI API credentials.
-    #[serde(default)]
-    pub automation: AutomationSettings,
 }
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AutomationSettings {}
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingRecovery {
@@ -161,7 +154,6 @@ impl Settings {
                 remember_org_key: true,
                 pending_recovery: None,
                 assistants_team: false,
-                automation: Default::default(),
                 server_url: None,
                 machine_id: new_machine_id(),
             },
