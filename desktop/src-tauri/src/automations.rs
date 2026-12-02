@@ -179,6 +179,26 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn find_node_binary(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    dirs.filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            let Ok(meta) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                meta.is_file()
+            }
+        })
+}
+
 fn find_python_binary(auto_dir: &Path) -> PathBuf {
     // 1. Check for local virtual environment inside the automation directory
     let venv_candidates = [
@@ -345,14 +365,13 @@ pub async fn automations_run(req: RunRequest) -> Result<ActiveJobInfo, ApiErr> {
         || auto.entry.ends_with(".js")
         || auto.runtime.as_deref() == Some("node");
     let mut cmd = if is_node {
-        #[cfg(windows)]
-        {
-            Command::new("node.exe")
-        }
-        #[cfg(not(windows))]
-        {
-            Command::new("node")
-        }
+        let host_path = std::env::var_os("PATH").unwrap_or_default();
+        let fallback = build_sanitized_path();
+        let search = std::env::split_paths(&host_path).chain(std::env::split_paths(&fallback));
+        Command::new(
+            find_node_binary(search)
+                .ok_or_else(|| ApiErr::local("Node.js executable not found in PATH"))?,
+        )
     } else {
         Command::new(find_python_binary(&auto_dir))
     };
@@ -694,18 +713,13 @@ fn package_path(name: &str) -> Result<&Path, ApiErr> {
 }
 
 #[derive(Serialize)]
-pub struct ReviewedFile {
-    path: String,
-    source: Option<String>,
-}
-
-#[derive(Serialize)]
 pub struct EntryReview {
-    files: Vec<ReviewedFile>,
+    files: Vec<String>,
+    source: String,
     digest: String,
 }
 
-fn review_entry(auto: &AutomationManifest) -> Result<EntryReview, ApiErr> {
+fn read_reviewed_entry(auto: &AutomationManifest) -> Result<(Vec<u8>, String), ApiErr> {
     use sha2::{Digest, Sha256};
     let root = Path::new(&auto.path)
         .canonicalize()
@@ -719,50 +733,40 @@ fn review_entry(auto: &AutomationManifest) -> Result<EntryReview, ApiErr> {
             "Entry script must be a file inside the package",
         ));
     }
-    let mut files = Vec::new();
+    let bytes = std::fs::read(entry).map_err(package_error)?;
     let mut hasher = Sha256::new();
     for value in [
         auto.id.as_str(),
-        &auto.path,
         &auto.entry,
         auto.runtime.as_deref().unwrap_or(""),
     ] {
+        hasher.update((value.len() as u64).to_le_bytes());
         hasher.update(value.as_bytes());
-        hasher.update([0]);
     }
-    // Bind both names and contents, including helpers, data, and hidden files.
-    for item in walkdir::WalkDir::new(&root)
-        .min_depth(1)
-        .sort_by_file_name()
-    {
+    hasher.update(&bytes);
+    Ok((bytes, format!("{:x}", hasher.finalize())))
+}
+
+fn review_entry(auto: &AutomationManifest) -> Result<EntryReview, ApiErr> {
+    let (bytes, digest) = read_reviewed_entry(auto)?;
+    let root = Path::new(&auto.path);
+    let mut files = Vec::new();
+    for item in walkdir::WalkDir::new(root).min_depth(1).sort_by_file_name() {
         let item = item.map_err(package_error)?;
-        let relative = item.path().strip_prefix(&root).map_err(package_error)?;
+        if item.file_type().is_dir() {
+            continue;
+        }
+        let relative = item.path().strip_prefix(root).map_err(package_error)?;
         let name = relative
             .to_str()
             .ok_or_else(|| ApiErr::local("Invalid package filename"))?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        hasher.update((name.len() as u64).to_le_bytes());
-        hasher.update(name.as_bytes());
-        if item.file_type().is_dir() {
-            hasher.update(b"D");
-            continue;
-        }
-        if !item.file_type().is_file() {
-            return Err(ApiErr::local(
-                "Package review requires regular files and directories",
-            ));
-        }
-        let bytes = std::fs::read(item.path()).map_err(package_error)?;
-        hasher.update(b"F");
-        hasher.update(Sha256::digest(&bytes));
-        files.push(ReviewedFile {
-            path: name,
-            source: String::from_utf8(bytes).ok(),
-        });
+        files.push(name);
     }
     Ok(EntryReview {
         files,
-        digest: format!("{:x}", hasher.finalize()),
+        source: String::from_utf8_lossy(&bytes).into_owned(),
+        digest,
     })
 }
 
@@ -778,9 +782,9 @@ pub async fn automations_review(automation_id: String) -> Result<EntryReview, Ap
 
 fn validate_entry(auto: &AutomationManifest, approved: Option<&str>) -> Result<(), ApiErr> {
     package_path(&auto.entry)?;
-    if !auto.is_builtin && approved != Some(review_entry(auto)?.digest.as_str()) {
+    if !auto.is_builtin && approved != Some(read_reviewed_entry(auto)?.1.as_str()) {
         return Err(ApiErr::local(
-            "Review and approve the current package contents before running it.",
+            "Review and approve the current entry script before running it.",
         ));
     }
     Ok(())
@@ -800,8 +804,8 @@ fn import_zip(
     let mut manifest_path = None;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).map_err(package_error)?;
-        let name = file.name();
-        let rel = package_path(name.strip_suffix('/').unwrap_or(name))?;
+        let name = file.name().map_err(package_error)?;
+        let rel = package_path(name.strip_suffix('/').unwrap_or(&name))?;
         let dest = staging.path().join(rel);
         if file.is_symlink() {
             return Err(ApiErr::local("Package contains a symbolic link"));
@@ -1015,21 +1019,11 @@ mod tests {
         assert!(validate_entry(&found[0], Some("other.py")).is_err());
         let reviewed = review_entry(&found[0]).unwrap();
         validate_entry(&found[0], Some(&reviewed.digest)).unwrap();
-        assert!(reviewed
-            .files
-            .iter()
-            .any(|f| f.path == "lib/helper.py" && f.source.as_deref() == Some("# helper")));
+        assert!(reviewed.files.iter().any(|f| f == "lib/helper.py"));
+        assert_eq!(reviewed.source, "");
         let dir = Path::new(&found[0].path);
         std::fs::write(dir.join("lib/helper.py"), "# changed").unwrap();
-        assert!(validate_entry(&found[0], Some(&reviewed.digest)).is_err());
-        std::fs::write(dir.join("lib/helper.py"), "# helper").unwrap();
         validate_entry(&found[0], Some(&reviewed.digest)).unwrap();
-        std::fs::write(dir.join(".data"), [0xff]).unwrap();
-        let added = review_entry(&found[0]).unwrap();
-        assert_ne!(added.digest, reviewed.digest);
-        std::fs::rename(dir.join(".data"), dir.join(".renamed")).unwrap();
-        assert!(validate_entry(&found[0], Some(&added.digest)).is_err());
-        std::fs::remove_file(dir.join(".renamed")).unwrap();
         std::fs::write(dir.join("main.py"), "# changed").unwrap();
         assert!(validate_entry(&found[0], Some(&reviewed.digest)).is_err());
     }

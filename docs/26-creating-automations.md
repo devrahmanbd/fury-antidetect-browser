@@ -208,7 +208,7 @@ Automations can be shared as a single `.fury` package file:
    cd my-automation/
    zip -r ../my-automation.fury . -x "*.pyc" -x ".*"
    ```
-4. **Importing:** In Fury Desktop, click **Import Package** and select the `.fury` file. Fury extracts the package into the user automations directory. Before running it, review the displayed runtime, entry point and packaged files, then explicitly approve execution. Changes to package contents invalidate that approval. Imported code can do anything your user account can, including reading files and accessing the network.
+4. **Importing:** In Fury Desktop, click **Import Package** and select the `.fury` file. Fury extracts the package into the user automations directory. Before running it, inspect the file list and entry script, then explicitly approve each launch. Fury rechecks the entry script before launch. Helpers can change without invalidating this approval. Imported code can do anything your user account can, including reading files and accessing the network.
 
 ### Review Criteria
 

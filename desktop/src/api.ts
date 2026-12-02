@@ -328,7 +328,8 @@ export interface AutomationManifest {
 }
 
 export interface AutomationReview {
-  files: { path: string; source: string | null }[];
+  files: string[];
+  source: string;
   digest: string;
 }
 
