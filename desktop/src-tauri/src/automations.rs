@@ -318,7 +318,6 @@ pub async fn automations_run(req: RunRequest) -> Result<ActiveJobInfo, ApiErr> {
         .find(|a| a.id == req.automation_id || (!a.path.is_empty() && a.path == req.automation_id))
         .ok_or_else(|| ApiErr::local("automation_not_found"))?;
 
-    validate_entry(&auto, req.approved_digest.as_deref())?;
     let port = enabled_api_port(std::env::var("FURY_API_PORT").ok().as_deref()).await?;
     let resources = if auto.is_builtin {
         let dir = tempfile::tempdir().map_err(package_error)?;
@@ -489,6 +488,7 @@ pub async fn automations_run(req: RunRequest) -> Result<ActiveJobInfo, ApiErr> {
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
+    validate_entry(&auto, req.approved_digest.as_deref())?;
     let mut spawned = cmd
         .spawn()
         .map_err(|e| ApiErr::local(format!("failed to start process: {e}")))?;
@@ -694,8 +694,14 @@ fn package_path(name: &str) -> Result<&Path, ApiErr> {
 }
 
 #[derive(Serialize)]
+pub struct ReviewedFile {
+    path: String,
+    source: Option<String>,
+}
+
+#[derive(Serialize)]
 pub struct EntryReview {
-    source: String,
+    files: Vec<ReviewedFile>,
     digest: String,
 }
 
@@ -713,7 +719,7 @@ fn review_entry(auto: &AutomationManifest) -> Result<EntryReview, ApiErr> {
             "Entry script must be a file inside the package",
         ));
     }
-    let bytes = std::fs::read(entry).map_err(package_error)?;
+    let mut files = Vec::new();
     let mut hasher = Sha256::new();
     for value in [
         auto.id.as_str(),
@@ -724,9 +730,38 @@ fn review_entry(auto: &AutomationManifest) -> Result<EntryReview, ApiErr> {
         hasher.update(value.as_bytes());
         hasher.update([0]);
     }
-    hasher.update(&bytes);
+    // Bind both names and contents, including helpers, data, and hidden files.
+    for item in walkdir::WalkDir::new(&root)
+        .min_depth(1)
+        .sort_by_file_name()
+    {
+        let item = item.map_err(package_error)?;
+        let relative = item.path().strip_prefix(&root).map_err(package_error)?;
+        let name = relative
+            .to_str()
+            .ok_or_else(|| ApiErr::local("Invalid package filename"))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        if item.file_type().is_dir() {
+            hasher.update(b"D");
+            continue;
+        }
+        if !item.file_type().is_file() {
+            return Err(ApiErr::local(
+                "Package review requires regular files and directories",
+            ));
+        }
+        let bytes = std::fs::read(item.path()).map_err(package_error)?;
+        hasher.update(b"F");
+        hasher.update(Sha256::digest(&bytes));
+        files.push(ReviewedFile {
+            path: name,
+            source: String::from_utf8(bytes).ok(),
+        });
+    }
     Ok(EntryReview {
-        source: String::from_utf8_lossy(&bytes).into_owned(),
+        files,
         digest: format!("{:x}", hasher.finalize()),
     })
 }
@@ -745,7 +780,7 @@ fn validate_entry(auto: &AutomationManifest, approved: Option<&str>) -> Result<(
     package_path(&auto.entry)?;
     if !auto.is_builtin && approved != Some(review_entry(auto)?.digest.as_str()) {
         return Err(ApiErr::local(
-            "Review and approve the current entry script before running this package.",
+            "Review and approve the current package contents before running it.",
         ));
     }
     Ok(())
@@ -765,8 +800,8 @@ fn import_zip(
     let mut manifest_path = None;
     for index in 0..archive.len() {
         let mut file = archive.by_index(index).map_err(package_error)?;
-        let name = file.name().map_err(package_error)?;
-        let rel = package_path(name.strip_suffix('/').unwrap_or(&name))?;
+        let name = file.name();
+        let rel = package_path(name.strip_suffix('/').unwrap_or(name))?;
         let dest = staging.path().join(rel);
         if file.is_symlink() {
             return Err(ApiErr::local("Package contains a symbolic link"));
@@ -968,6 +1003,7 @@ mod tests {
         let bytes = package(&[
             ("example/automation.json", MANIFEST),
             ("example/main.py", ""),
+            ("example/lib/helper.py", "# helper"),
         ]);
         let imported = import_zip(bytes, "example", root.path()).unwrap();
         assert!(!imported.is_builtin);
@@ -979,7 +1015,22 @@ mod tests {
         assert!(validate_entry(&found[0], Some("other.py")).is_err());
         let reviewed = review_entry(&found[0]).unwrap();
         validate_entry(&found[0], Some(&reviewed.digest)).unwrap();
-        std::fs::write(Path::new(&found[0].path).join("main.py"), "# changed").unwrap();
+        assert!(reviewed
+            .files
+            .iter()
+            .any(|f| f.path == "lib/helper.py" && f.source.as_deref() == Some("# helper")));
+        let dir = Path::new(&found[0].path);
+        std::fs::write(dir.join("lib/helper.py"), "# changed").unwrap();
+        assert!(validate_entry(&found[0], Some(&reviewed.digest)).is_err());
+        std::fs::write(dir.join("lib/helper.py"), "# helper").unwrap();
+        validate_entry(&found[0], Some(&reviewed.digest)).unwrap();
+        std::fs::write(dir.join(".data"), [0xff]).unwrap();
+        let added = review_entry(&found[0]).unwrap();
+        assert_ne!(added.digest, reviewed.digest);
+        std::fs::rename(dir.join(".data"), dir.join(".renamed")).unwrap();
+        assert!(validate_entry(&found[0], Some(&added.digest)).is_err());
+        std::fs::remove_file(dir.join(".renamed")).unwrap();
+        std::fs::write(dir.join("main.py"), "# changed").unwrap();
         assert!(validate_entry(&found[0], Some(&reviewed.digest)).is_err());
     }
 

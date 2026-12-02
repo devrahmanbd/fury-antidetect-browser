@@ -100,6 +100,7 @@ export const pl: Record<Key, string> = {
   "bar.openOnly": "Otwarte ({n})",
   "nav.profiles": "Profile",
   "nav.proxies": "Proxy",
+  "nav.automations": "Automatyzacje",
   "nav.extensions": "Rozszerzenia",
   "nav.assistants": "Asystenci AI",
   "ai.what": "Pozwól Claude, Cursorowi lub dowolnemu asystentowi obsługującemu MCP pracować z Twoimi profilami: otwierać je, wchodzić na strony, czytać je, klikać i pisać, rozgrzewać je i zamykać. Poproś zwykłymi słowami, na przykład:",

@@ -8,6 +8,7 @@ import {
   type AutomationManifest,
   type Profile,
   type RunAutomationRequest,
+  type AutomationReview,
 } from "../api";
 import { useI18n } from "../i18n";
 
@@ -68,7 +69,7 @@ export function AutomationRunDialog({
 
   const [approved, setApproved] = useState(false);
 
-  const [review, setReview] = useState<{ source: string; digest: string } | null>(null);
+  const [review, setReview] = useState<AutomationReview | null>(null);
   useEffect(() => {
     let current = true;
     setReview(null);
@@ -577,7 +578,12 @@ export function AutomationRunDialog({
             This package runs {manifest.runtime === "node" || /\.m?js$/.test(manifest.entry) ? "Node.js" : "Python"} code from <code>{manifest.path}/{manifest.entry}</code>.
             Review the entry script and its dependencies before running. Clearing environment variables (env_clear) is not a sandbox.
             The code can do anything your user account can.
-            {review && <details><summary>View entry script</summary><pre style={{ overflow: "auto", maxHeight: 300 }}>{review.source}</pre></details>}
+            {review?.files.map(file => (
+              <details key={file.path}>
+                <summary>{file.path}{file.path === manifest.entry && " (entry point)"}</summary>
+                {file.source === null ? <p>Binary file</p> : <pre style={{ overflow: "auto", maxHeight: 300 }}>{file.source}</pre>}
+              </details>
+            ))}
             <label><input type="checkbox" disabled={!review} checked={approved} onChange={e => setApproved(e.target.checked)} /> I approve running this package.</label>
           </section>}
 

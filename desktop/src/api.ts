@@ -327,6 +327,11 @@ export interface AutomationManifest {
   inputs?: AutomationInputDef[];
 }
 
+export interface AutomationReview {
+  files: { path: string; source: string | null }[];
+  digest: string;
+}
+
 export interface RunAutomationRequest {
   approved_digest?: string;
   automation_id: string;
@@ -1516,7 +1521,7 @@ export const api = {
 
   // ---- automations --------------------------------------------------------
   automationsList: (): Promise<AutomationManifest[]> => cmd("automations_list"),
-  automationsReview: (automationId: string): Promise<{ source: string; digest: string }> =>
+  automationsReview: (automationId: string): Promise<AutomationReview> =>
     cmd("automations_review", { automationId }),
   automationsRun: (req: RunAutomationRequest): Promise<ActiveJobInfo> =>
     cmd("automations_run", { req }),

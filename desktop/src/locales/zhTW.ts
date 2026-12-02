@@ -99,6 +99,7 @@ export const zhTW: Record<Key, string> = {
   "bar.openOnly": "已開啟（{n}）",
   "nav.profiles": "環境",
   "nav.proxies": "代理",
+  "nav.automations": "自動化",
   "nav.extensions": "擴充功能",
   "nav.assistants": "AI 助理",
   "ai.what": "讓 Claude、Cursor 或任何支援 MCP 的助理操作您的環境：開啟環境、前往網站、讀取網頁、點擊和輸入、預熱環境、關閉環境。用日常用語提出要求即可，例如：",
